@@ -1,0 +1,10 @@
+xarray
+netCDF4
+pyhdf
+rioxarray
+pyproj
+scikit-learn
+xgboost
+torch
+shap
+pyarrow

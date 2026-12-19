@@ -1,0 +1,11 @@
+﻿model,scheme,stations,n,R2,RMSE,MAE,PI90_coverage,PI90_mean_width
+RandomForest,random station groups,60,16200,0.8983,9.6455,6.5253,0.8998,28.8895
+RandomForest,geographic regions,60,16200,0.8452,11.9025,8.2094,0.9000,35.2391
+XGBoost,random station groups,60,16200,0.8127,13.0929,9.3197,0.8997,39.0591
+XGBoost,geographic regions,60,16200,0.7795,14.2057,10.0951,0.8997,42.2892
+SVR,random station groups,60,16200,0.8146,13.0260,7.9069,0.8992,35.0221
+SVR,geographic regions,60,16200,0.6782,17.1592,10.9544,0.8967,48.3209
+LSTM,random station groups,60,16200,0.8451,11.9056,8.3077,0.8996,35.0803
+LSTM,geographic regions,60,16200,0.7974,13.6158,9.5374,0.9001,40.0988
+TrainMean,random station groups,60,16200,-0.0039,30.3102,23.1517,0.9007,86.1878
+TrainMean,geographic regions,60,16200,-0.0146,30.4699,23.2788,0.9007,87.0959

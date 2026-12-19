@@ -1,16 +1,31 @@
-﻿model,station_name,n,R2,RMSE,MAE,PI90_coverage,PI90_mean_width
-RandomForest,Dhaka,225,-0.2352,37.8929,27.0565,0.6978,74.4572
-RandomForest,Nārāyanganj,225,-0.2345,37.8824,27.0296,0.7067,74.3992
-RandomForest,Tungi,225,-0.2783,35.1968,24.4407,0.7600,74.5561
-XGBoost,Dhaka,225,-0.2149,37.5801,26.4026,0.7467,76.2593
-XGBoost,Nārāyanganj,225,-0.2234,37.7121,26.4201,0.7511,76.0411
-XGBoost,Tungi,225,-0.2287,34.5074,23.5600,0.7956,76.4355
-SVR,Dhaka,225,-0.5264,42.1234,27.9020,0.6978,85.9629
-SVR,Nārāyanganj,225,-0.5508,42.4588,27.9622,0.7022,85.3424
-SVR,Tungi,225,-0.4648,37.6771,24.6214,0.7911,85.7834
-LSTM,Dhaka,225,-1.3638,52.4201,37.8133,0.6311,94.4847
-LSTM,Nārāyanganj,225,-1.3710,52.4997,37.9747,0.6444,94.9558
-LSTM,Tungi,225,-1.3106,47.3203,32.7992,0.7156,94.4997
-TrainMean,Dhaka,225,-0.7449,45.0378,33.6950,0.6400,94.7675
-TrainMean,Nārāyanganj,225,-0.7449,45.0378,33.6950,0.6400,94.7675
-TrainMean,Tungi,225,-0.5326,38.5396,27.7441,0.7422,94.7675
+﻿model,trained_on,station_name,n,R2,RMSE,MAE,PI90_coverage,PI90_mean_width
+RandomForest,3 stations,Dhaka,225,-0.2046,37.4205,27.0627,0.6933,74.8637
+RandomForest,3 stations,Nārāyanganj,225,-0.2123,37.5408,27.0906,0.7200,74.8049
+RandomForest,3 stations,Tungi,225,-0.2719,35.1082,24.7187,0.7644,74.9725
+RandomForest,all training stations,Dhaka,225,-0.0858,35.5278,25.9447,0.6400,62.2758
+RandomForest,all training stations,Nārāyanganj,225,-0.0915,35.6212,26.1319,0.6533,62.0528
+RandomForest,all training stations,Tungi,225,-0.0077,31.2503,22.5547,0.7511,62.3353
+XGBoost,3 stations,Dhaka,225,-0.2641,38.3334,27.0174,0.7333,75.1473
+XGBoost,3 stations,Nārāyanganj,225,-0.2805,38.5822,27.1969,0.7378,74.9368
+XGBoost,3 stations,Tungi,225,-0.2818,35.2454,23.9034,0.7822,75.1152
+XGBoost,all training stations,Dhaka,225,0.0827,32.6547,24.2150,0.6400,60.8194
+XGBoost,all training stations,Nārāyanganj,225,0.0632,32.9997,24.4618,0.6356,60.5728
+XGBoost,all training stations,Tungi,225,0.1805,28.1807,20.3519,0.7244,60.8986
+SVR,3 stations,Dhaka,225,-0.6816,44.2131,29.4382,0.7111,83.6454
+SVR,3 stations,Nārāyanganj,225,-0.5632,42.6283,28.4151,0.7244,83.8784
+SVR,3 stations,Tungi,225,-0.4432,37.3984,24.5999,0.7956,84.1159
+SVR,all training stations,Dhaka,225,-1.0944,49.3428,33.9628,0.6311,85.4643
+SVR,all training stations,Nārāyanganj,225,-1.1879,50.4318,34.3918,0.6400,85.1724
+SVR,all training stations,Tungi,225,-1.0900,45.0047,30.2614,0.7156,85.1026
+LSTM,3 stations,Dhaka,225,-0.9525,47.6422,32.3729,0.6622,89.7437
+LSTM,3 stations,Nārāyanganj,225,-0.9092,47.1109,31.8527,0.6756,89.8687
+LSTM,3 stations,Tungi,225,-0.8135,41.9220,27.2863,0.7644,88.2596
+LSTM,all training stations,Dhaka,225,-0.5653,42.6574,30.2137,0.6622,75.2368
+LSTM,all training stations,Nārāyanganj,225,-0.5824,42.8898,29.7882,0.6578,75.2291
+LSTM,all training stations,Tungi,225,-0.4531,37.5260,27.1892,0.7067,75.6993
+TrainMean,3 stations,Dhaka,225,-0.7449,45.0378,33.6950,0.6400,94.7675
+TrainMean,3 stations,Nārāyanganj,225,-0.7449,45.0378,33.6950,0.6400,94.7675
+TrainMean,3 stations,Tungi,225,-0.5326,38.5396,27.7441,0.7422,94.7675
+TrainMean,all training stations,Dhaka,225,-1.0895,49.2845,37.7596,0.5778,81.1956
+TrainMean,all training stations,Nārāyanganj,225,-1.0895,49.2845,37.7596,0.5778,81.1956
+TrainMean,all training stations,Tungi,225,-0.8778,42.6595,31.6777,0.6622,81.1956

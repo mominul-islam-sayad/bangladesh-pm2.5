@@ -1,7 +1,0 @@
-model,subset,stations,n,R2,RMSE,MAE,bias,PI90_coverage
-RandomForest,all held-out stations,98,26460,0.5819,19.4482,14.7307,10.3905,0.9904
-RandomForest,one station per distinct series,59,15930,0.5317,20.4676,15.5378,10.7061,0.9891
-XGBoost,all held-out stations,98,26460,0.5745,19.6195,14.8682,10.4189,0.9856
-XGBoost,one station per distinct series,59,15930,0.5189,20.7460,15.7714,10.8001,0.9824
-TrainMean,all held-out stations,98,26460,-0.1324,32.0084,25.9881,10.9457,
-TrainMean,one station per distinct series,59,15930,-0.1435,31.9837,26.0771,11.3298,

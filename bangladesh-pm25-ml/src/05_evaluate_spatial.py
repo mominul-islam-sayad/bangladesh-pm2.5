@@ -239,15 +239,15 @@ def mean_map(pm, days, extent, geometry, stations, station_data, title: str, nam
 
     fig, ax = plt.subplots(figsize=(7.5, 9))
     img = draw_map(ax, field, extent, geometry, cmap=SEQ, vmin=lo, vmax=hi)
-    for role, marker, text in (("training", "o", "training station (observed mean)"),
-                               ("never trained", "D", "never trained on (observed mean)")):
+    for role, marker, text in (("training", "o", "training location (CAMS mean)"),
+                               ("never trained", "D", "never trained on (CAMS mean)")):
         sel = stations["role"] == role
         ax.scatter(stations.loc[sel, "lon"], stations.loc[sel, "lat"], c=values[sel], cmap=SEQ, vmin=lo,
                    vmax=hi, marker=marker, s=28, edgecolors=INK,
                    linewidths=0.6, label=text, zorder=3)
     ax.legend(loc="lower left", frameon=False, fontsize=8)
-    fig.colorbar(img, ax=ax, shrink=0.7, label="PM2.5 (µg/m³)")
-    ax.set_title(f"{title}\n{MAP_MODEL}, 1 km grid; points show station values", loc="left")
+    fig.colorbar(img, ax=ax, shrink=0.7, label="CAMS PM2.5 (µg/m³)")
+    ax.set_title(f"{title}\n{MAP_MODEL}, 1 km grid; points show CAMS values at locations", loc="left")
     map_axes_labels(ax)
     save(fig, name)
 
@@ -257,13 +257,13 @@ def span(days: pd.DatetimeIndex) -> str:
 
 
 def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
-    label = "PM2.5 (µg/m³)"
+    label = "CAMS PM2.5 (µg/m³)"
     mean_map(pm, days, extent, geometry, stations, station_data,
-             f"Predicted mean PM2.5, {span(days)}", "map_pm25_mean_all_dates.png")
+             f"Predicted mean CAMS PM2.5, {span(days)}", "map_pm25_mean_all_dates.png")
     winter = days.month.isin([12, 1, 2])
     if winter.any():
         mean_map(pm[winter], days[winter], extent, geometry, stations, station_data,
-                 f"Predicted winter (Dec-Feb) mean PM2.5, {span(days[winter])}", "map_pm25_mean_winter.png")
+                 f"Predicted winter (Dec-Feb) mean CAMS PM2.5, {span(days[winter])}", "map_pm25_mean_winter.png")
 
     periods = days.to_period("M")
     months = periods.unique()
@@ -279,7 +279,7 @@ def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
         sel = periods == month
         img = draw_map(ax, pm[sel].mean(axis=0), extent, geometry, cmap=SEQ, vmin=0, vmax=top)
         ax.set_title(f"{month.strftime('%B %Y')} ({sel.sum()} days)", loc="left")
-    fig.suptitle(f"Monthly mean predicted PM2.5 ({MAP_MODEL}, 1 km grid)", y=0.91)
+    fig.suptitle(f"Monthly mean predicted CAMS PM2.5 ({MAP_MODEL}, 1 km grid)", y=0.91)
     fig.colorbar(img, ax=axes, shrink=0.5, label=label, extend="max")
     save(fig, "map_pm25_monthly_all_dates.png", dpi=250)
 
@@ -291,7 +291,7 @@ def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
             if i < len(index):
                 img = draw_map(ax, pm[index[i]], extent, geometry, cmap=SEQ, vmin=0, vmax=top)
                 ax.set_title(days[index[i]].strftime("%d %b"), fontsize=9)
-        fig.suptitle(f"Daily predicted PM2.5, {month.strftime('%B %Y')} ({MAP_MODEL}, 1 km grid)", y=0.91)
+        fig.suptitle(f"Daily predicted CAMS PM2.5, {month.strftime('%B %Y')} ({MAP_MODEL}, 1 km grid)", y=0.91)
         fig.colorbar(img, ax=axes, shrink=0.5, label=label, extend="max")
         save(fig, f"map_pm25_daily_{month.year}_{month.month:02d}.png", dpi=200)
 
@@ -314,8 +314,8 @@ def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
     ax.scatter(unseen["lon"], unseen["lat"], marker="s", s=130, facecolors="none", edgecolors=INK,
                label="never trained on")
     ax.legend(loc="lower left", frameon=False)
-    fig.colorbar(img, ax=ax, shrink=0.7, label="Mean predicted minus observed (µg/m³)")
-    ax.set_title(f"Out-of-sample bias by station, {span(days)}\nRed: predicts too high. Blue: too low.", loc="left")
+    fig.colorbar(img, ax=ax, shrink=0.7, label="Mean predicted minus CAMS (µg/m³)")
+    ax.set_title(f"Out-of-sample bias against CAMS by location, {span(days)}\nRed: predicts too high. Blue: too low.", loc="left")
     map_axes_labels(ax)
     save(fig, "map_station_bias.png")
 
@@ -348,10 +348,11 @@ def explain(model, x: np.ndarray, features: list[str]) -> None:
     ax.barh(ordered["feature"], ordered["mean_abs_shap"], color=BLUE, height=0.65)
     ax.spines[["top", "right"]].set_visible(False)
     ax.set_xlabel("Mean |SHAP value| (µg/m³)")
-    ax.set_title(f"{MAP_MODEL} feature importance ({len(x):,} sampled training rows)", loc="left")
+    ax.set_title(f"{MAP_MODEL} feature importance for CAMS PM2.5 ({len(x):,} sampled rows)", loc="left")
     save(fig, "feature_importance.png")
 
     shap.summary_plot(values, x, feature_names=features, show=False, rng=np.random.default_rng(42))
+    plt.gca().set_title(f"SHAP values, {MAP_MODEL} predicting CAMS PM2.5", loc="left")
     save(plt.gcf(), "shap_summary.png")
 
 

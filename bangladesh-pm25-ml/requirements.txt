@@ -1,7 +1,11 @@
+numpy
+pandas
+scipy
+joblib
 xarray
 netCDF4
 pyhdf
-rioxarray
+rasterio
 pyproj
 scikit-learn
 xgboost
@@ -9,3 +13,4 @@ torch
 shap
 pyarrow
 cdsapi
+matplotlib

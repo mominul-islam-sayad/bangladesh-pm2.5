@@ -3,16 +3,24 @@ Stage 3: Benchmark Random Forest, XGBoost, SVR and LSTM for daily PM2.5.
 
 Uses only rows with has_era5 == True.
 
-(1) Temporal 5-fold CV (expanding window, split by date) on Dhaka (49),
-    Tungi (8) and Narayanganj (26).
-(2) Out-of-domain spatial test: train on those three, predict Chittagong (78).
+Training stations are one per distinct PM2.5 series, nationwide. Chittagong and
+every station with a series identical to Chittagong's are never trained on.
 
-90% prediction intervals are split-conformal: the half-width is the finite-sample
-90% quantile of absolute residuals from forward-chaining predictions inside the
-training data. Time order and a new site break the exchangeability assumption,
-so always read the empirical coverage next to the nominal 90%.
+(1) Grouped spatial CV: hold out groups of stations, both random groups and whole
+    geographic regions. Training and test share the same dates.
+(2) Out-of-domain test: final models predict Chittagong (78).
+(3) Forward-time 5-fold CV on Dhaka (49), Tungi (8) and Narayanganj (26), with
+    training on either those three or all training stations. This test NEEDS MORE
+    THAN ONE YEAR OF ERA5 to be meaningful: with less, every test fold is a season
+    the model has never seen.
 
-Hyperparameters are fixed in advance; nothing is tuned on test data.
+90% prediction intervals are split-conformal. For spatial tests the half-width
+comes from grouped-CV residuals (for a CV fold, from the other folds); for the
+forward-time test, from forward-chaining residuals inside each training window.
+Exchangeability does not strictly hold, so read the empirical coverage.
+
+Hyperparameters are fixed in advance; nothing is tuned on test data. The model
+used for mapping is chosen on regional CV, not on the Chittagong test.
 """
 
 from __future__ import annotations
@@ -24,10 +32,11 @@ import joblib
 import numpy as np
 import pandas as pd
 import torch
+from sklearn.cluster import KMeans
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import TimeSeriesSplit
+from sklearn.model_selection import GroupKFold, TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
@@ -44,12 +53,17 @@ FEATURES = [
     "aod_047", "aod_055", "aod_on_pixel",
     "t2m_c", "d2m_c", "u10", "v10", "sp", "blh", "tp", "wind_speed", "rh",
     "doy_sin", "doy_cos",
+    "lat", "lon",
 ]
 SEED = 42
 SEQ_LEN = 7
 ALPHA = 0.10
 N_FOLDS = 5
 INNER_FOLDS = 3
+STATION_FOLDS = 10
+REGIONS = 8
+LSTM_STEPS = 2000
+LSTM_BATCH = 128
 
 
 class LSTMRegressor(torch.nn.Module):
@@ -89,11 +103,12 @@ def fit_lstm(seqs: np.ndarray, y: np.ndarray) -> dict:
 
     net = LSTMRegressor(len(FEATURES))
     opt = torch.optim.Adam(net.parameters(), lr=0.01, weight_decay=1e-3)
-    for _ in range(150):
-        for batch in torch.randperm(len(x)).split(32):
-            opt.zero_grad()
-            torch.nn.functional.mse_loss(net(x[batch]), t[batch]).backward()
-            opt.step()
+    batch_size = min(LSTM_BATCH, len(x))
+    for _ in range(LSTM_STEPS):  # fixed number of updates, whatever the data size
+        batch = torch.randint(len(x), (batch_size,))
+        opt.zero_grad()
+        torch.nn.functional.mse_loss(net(x[batch]), t[batch]).backward()
+        opt.step()
     net.eval()
     return {"net": net, "x_mean": x_mean, "x_std": x_std, "y_mean": y_mean, "y_std": y_std}
 
@@ -106,7 +121,7 @@ def predict_lstm(model: dict, seqs: np.ndarray) -> np.ndarray:
 
 def make_tabular(name: str):
     if name == "RandomForest":
-        return RandomForestRegressor(n_estimators=500, min_samples_leaf=3, max_features=0.5,
+        return RandomForestRegressor(n_estimators=200, min_samples_leaf=5, max_features=0.5,
                                      random_state=SEED, n_jobs=-1)
     if name == "XGBoost":
         return XGBRegressor(n_estimators=300, learning_rate=0.03, max_depth=3, subsample=0.8,
@@ -171,6 +186,26 @@ def prediction_frame(data: pd.DataFrame, rows: np.ndarray, pred: np.ndarray, hal
     return out
 
 
+def distinct_series(data: pd.DataFrame) -> pd.Series:
+    """station_id -> id of its PM2.5 series; identical series share the id."""
+    wide = data.pivot(index="date", columns="station_id", values="pm2_5")
+    codes = pd.factorize(wide.T.round(4).apply(tuple, axis=1))[0]
+    return pd.Series(codes, index=wide.columns)
+
+
+def station_folds(data: pd.DataFrame, rows: np.ndarray) -> dict[str, list]:
+    """Two ways of holding out stations: random groups, and whole geographic regions."""
+    ids = data.loc[rows, "station_id"].to_numpy()
+    random_groups = GroupKFold(STATION_FOLDS, shuffle=True, random_state=SEED)
+    out = {"random station groups": [(rows[tr], rows[te]) for tr, te in random_groups.split(rows, groups=ids)]}
+    stations = data.loc[rows].drop_duplicates("station_id")
+    labels = KMeans(REGIONS, n_init=20, random_state=SEED).fit_predict(
+        np.column_stack([stations["lat"] * 110.57, stations["lon"] * 101.9]))
+    region = data.loc[rows, "station_id"].map(dict(zip(stations["station_id"], labels))).to_numpy()
+    out["geographic regions"] = [(rows[region != k], rows[region == k]) for k in range(REGIONS)]
+    return out
+
+
 def main() -> None:
     torch.set_num_threads(1)  # reproducible, and fastest for a network this small
     np.random.seed(SEED)
@@ -178,51 +213,82 @@ def main() -> None:
     OUT_DIR.mkdir(exist_ok=True)
 
     data = pd.read_parquet(DATA_PATH)
-    data = data[data["has_era5"] & data["station_id"].isin(DEV_STATIONS + [OOD_STATION])]
-    data = data.sort_values(["date", "station_id"]).reset_index(drop=True)
+    data = data[data["has_era5"]].sort_values(["date", "station_id"]).reset_index(drop=True)
     data["aod_on_pixel"] = (data["aod_055_source"] == "pixel_1km").astype(np.float32)
     if data[FEATURES + ["pm2_5"]].isna().any().any():
         raise ValueError("Unexpected missing values in the modelling rows")
     seqs = make_sequences(data)
 
+    series = distinct_series(data)
+    excluded = sorted(int(i) for i in series.index[series == series[OOD_STATION]])
+    # One station per distinct series, keeping the three original stations where possible
+    preferred = sorted(series.index, key=lambda i: (i not in DEV_STATIONS, DEV_STATIONS.index(i) if i in DEV_STATIONS else i))
+    train_ids = sorted(int(i) for i in series.loc[preferred].drop_duplicates().index if i not in excluded)
+
+    pool = data.index[data["station_id"].isin(train_ids)].to_numpy()
     dev = data.index[data["station_id"].isin(DEV_STATIONS)].to_numpy()
     ood = data.index[data["station_id"] == OOD_STATION].to_numpy()
-    print(f"Development rows: {len(dev)} | Chittagong rows: {len(ood)}")
+    folds = station_folds(data, pool)
+    n_days = data["date"].nunique()
+    print(f"Training stations: {len(train_ids)} ({len(pool):,} rows) | excluded with Chittagong: {excluded} "
+          f"| days: {n_days}")
+    if n_days <= 366:
+        print("WARNING: forward-time test needs more than one year of ERA5; treat its scores as unreliable.")
 
-    fold_rows, cv_rows, station_rows, spatial_rows = [], [], [], []
-    cv_preds, spatial_preds, halfwidths = [], [], {}
+    spatial_rows, spatial_preds, ood_rows, ood_preds = [], [], [], []
+    time_rows, fold_rows, station_rows, time_preds, halfwidths = [], [], [], [], {}
 
     for name in MODELS:
-        # (1) temporal CV, with interval calibration nested inside each training window
-        parts, residuals = [], []
-        for fold, (train, test) in enumerate(date_folds(data, dev, N_FOLDS), start=1):
-            inner = [data.loc[te, "pm2_5"].to_numpy() - fit_predict(name, data, seqs, tr, te)[1]
-                     for tr, te in date_folds(data, train, INNER_FOLDS)]
-            half = conformal_halfwidth(np.concatenate(inner))
-            _, pred = fit_predict(name, data, seqs, train, test)
-            frame = prediction_frame(data, test, pred, half)
-            frame["fold"] = fold
-            parts.append(frame)
-            residuals.append(frame["observed"].to_numpy() - pred)
-            fold_rows.append({
-                "model": name, "fold": fold, "n_train": len(train),
-                "test_start": frame["date"].min().date(), "test_end": frame["date"].max().date(),
-                **metrics(frame),
-            })
-        cv = pd.concat(parts, ignore_index=True)
-        cv_preds.append(cv.assign(model=name))
-        cv_rows.append({"model": name, **metrics(cv)})
-        station_rows += [{"model": name, "station_name": s, **metrics(g)} for s, g in cv.groupby("station_name")]
+        # (1) grouped spatial CV
+        for scheme, splits in folds.items():
+            parts = []
+            for fold, (train, test) in enumerate(splits, start=1):
+                pred = fit_predict(name, data, seqs, train, test)[1]
+                parts.append(prediction_frame(data, test, pred, 0.0).assign(fold=fold))
+            cv = pd.concat(parts, ignore_index=True)
+            residual = (cv["observed"] - cv["predicted"]).to_numpy()
+            for fold in cv["fold"].unique():
+                own = (cv["fold"] == fold).to_numpy()
+                half = conformal_halfwidth(residual[~own])
+                cv.loc[own, "lower_90"] = np.clip(cv.loc[own, "predicted"] - half, 0.0, None)
+                cv.loc[own, "upper_90"] = cv.loc[own, "predicted"] + half
+            spatial_preds.append(cv.assign(model=name, scheme=scheme))
+            spatial_rows.append({"model": name, "scheme": scheme, "stations": len(train_ids), **metrics(cv)})
+            if scheme == "random station groups":
+                half_new_station = conformal_halfwidth(residual)
 
-        # (2) spatial: fit on all development rows, calibrate on the CV residuals
-        half = conformal_halfwidth(np.concatenate(residuals))
-        model, pred = fit_predict(name, data, seqs, dev, ood)
-        frame = prediction_frame(data, ood, pred, half)
-        spatial_preds.append(frame.assign(model=name))
-        spatial_rows.append({"model": name, **metrics(frame)})
+        # (2) final model on all training stations, tested on Chittagong
+        model, pred = fit_predict(name, data, seqs, pool, ood)
+        frame = prediction_frame(data, ood, pred, half_new_station)
+        ood_preds.append(frame.assign(model=name))
+        ood_rows.append({"model": name, **metrics(frame)})
+
+        # (3) forward-time CV on the three original stations
+        for trained_on, rows in (("3 stations", dev), ("all training stations", pool)):
+            parts = []
+            candidates = np.union1d(rows, dev)
+            for fold, (train, test) in enumerate(date_folds(data, candidates, N_FOLDS), start=1):
+                train, test = np.intersect1d(train, rows), np.intersect1d(test, dev)
+                inner = []
+                for tr, te in date_folds(data, train, INNER_FOLDS):
+                    te = te[data.loc[te, "station_id"].isin(train_ids if len(rows) == len(pool) else DEV_STATIONS)]
+                    inner.append(data.loc[te, "pm2_5"].to_numpy() - fit_predict(name, data, seqs, tr, te)[1])
+                pred = fit_predict(name, data, seqs, train, test)[1]
+                frame = prediction_frame(data, test, pred, conformal_halfwidth(np.concatenate(inner)))
+                parts.append(frame.assign(fold=fold))
+                fold_rows.append({
+                    "model": name, "trained_on": trained_on, "fold": fold, "n_train": len(train),
+                    "test_start": frame["date"].min().date(), "test_end": frame["date"].max().date(),
+                    **metrics(frame),
+                })
+            cv = pd.concat(parts, ignore_index=True)
+            time_preds.append(cv.assign(model=name, trained_on=trained_on))
+            time_rows.append({"model": name, "trained_on": trained_on, **metrics(cv)})
+            station_rows += [{"model": name, "trained_on": trained_on, "station_name": st, **metrics(g)}
+                             for st, g in cv.groupby("station_name")]
 
         if name != "TrainMean":
-            halfwidths[name] = half
+            halfwidths[name] = half_new_station
             if name == "LSTM":
                 torch.save(
                     {"state_dict": model["net"].state_dict(), "seq_len": SEQ_LEN, "features": FEATURES,
@@ -231,35 +297,42 @@ def main() -> None:
                     MODEL_DIR / "lstm.pt",
                 )
             else:
-                joblib.dump(model, MODEL_DIR / f"{name.lower()}.joblib")
+                joblib.dump(model, MODEL_DIR / f"{name.lower()}.joblib", compress=3)
         print(f"  {name} done", flush=True)
+
+    spatial = pd.DataFrame(spatial_rows)
+    regional = spatial[(spatial["scheme"] == "geographic regions") & spatial["model"].isin(["RandomForest", "XGBoost"])]
+    map_model = regional.loc[regional["R2"].idxmax(), "model"]
 
     (MODEL_DIR / "metadata.json").write_text(json.dumps({
         "features": FEATURES,
-        "train_station_ids": DEV_STATIONS,
+        "train_station_ids": train_ids,
+        "excluded_station_ids": excluded,
         "ood_station_id": OOD_STATION,
         "train_start": str(data["date"].min().date()),
         "train_end": str(data["date"].max().date()),
+        "map_model": map_model,
         "pi90_halfwidth": halfwidths,
     }, indent=2))
 
     tables = {
-        "metrics_temporal_cv": pd.DataFrame(cv_rows),
+        "metrics_spatial_grouped_cv": spatial,
+        "metrics_spatial_chittagong": pd.DataFrame(ood_rows),
+        "metrics_temporal_cv": pd.DataFrame(time_rows),
         "metrics_temporal_folds": pd.DataFrame(fold_rows),
         "metrics_temporal_by_station": pd.DataFrame(station_rows),
-        "metrics_spatial_chittagong": pd.DataFrame(spatial_rows),
-        "predictions_temporal_cv": pd.concat(cv_preds, ignore_index=True),
-        "predictions_spatial_chittagong": pd.concat(spatial_preds, ignore_index=True),
+        "predictions_spatial_cv": pd.concat(spatial_preds, ignore_index=True),
+        "predictions_spatial_chittagong": pd.concat(ood_preds, ignore_index=True),
+        "predictions_temporal_cv": pd.concat(time_preds, ignore_index=True),
     }
     for stem, table in tables.items():
         table.to_csv(OUT_DIR / f"{stem}.csv", index=False, float_format="%.4f", encoding="utf-8-sig")
 
-    print("\nTemporal CV (pooled out-of-fold)")
-    print(tables["metrics_temporal_cv"].round(3).to_string(index=False))
-    print("\nPer-fold R2")
-    print(tables["metrics_temporal_folds"].pivot(index="fold", columns="model", values="R2").round(2).to_string())
-    print("\nSpatial: Chittagong")
-    print(tables["metrics_spatial_chittagong"].round(3).to_string(index=False))
+    for title, stem in (("Grouped spatial CV", "metrics_spatial_grouped_cv"),
+                        ("Chittagong", "metrics_spatial_chittagong"),
+                        ("Forward-time CV", "metrics_temporal_cv")):
+        print(f"\n{title}\n" + tables[stem].round(3).to_string(index=False))
+    print(f"\nModel for mapping (best regional CV): {map_model}")
 
 
 if __name__ == "__main__":

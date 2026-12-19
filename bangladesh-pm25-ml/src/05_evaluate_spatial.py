@@ -1,11 +1,11 @@
 """
 Stage 4: Spatial evaluation and 1 km daily PM2.5 maps for every date with ERA5.
 
-- Scores the saved Random Forest and XGBoost models at every station that was
-  not used for training.
-- Predicts a ~1 km grid over Bangladesh with the saved Random Forest and writes
-  maps to outputs/ and the daily grid to data/processed/.
-- Explains the Random Forest with SHAP and impurity importance.
+- Scores each station out of sample: training stations from the Stage 3 grouped
+  CV predictions, Chittagong and its identical stations from the saved model.
+- Predicts a ~1 km grid over Bangladesh with the model Stage 3 selected and
+  writes maps to outputs/ and the daily grid to data/processed/.
+- Explains that model with SHAP and impurity importance.
 
 Grid AOD is gap-filled with the same tiers as Stage 2. One difference: the
 climatology tiers here use only the mapped window, not all years.
@@ -57,6 +57,9 @@ SURFACE, INK, INK_2 = "#fcfcfb", "#0b0b0b", "#52514e"
 SEQ = LinearSegmentedColormap.from_list("seq", ["#fff4ec", "#fdd5bd", "#f9ad82", "#eb6834", "#b8461c", "#6b2409"])
 DIV = LinearSegmentedColormap.from_list("div", ["#2a78d6", "#f0efec", "#e34948"])
 BLUE = "#2a78d6"
+MAP_MODEL = ""  # set from models/metadata.json
+SCHEME = "random station groups"
+SHAP_ROWS = 1000
 plt.rcParams.update({
     "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
     "text.color": INK, "axes.labelcolor": INK_2, "xtick.color": INK_2, "ytick.color": INK_2,
@@ -166,46 +169,42 @@ def scores(y, p, half: float) -> dict:
     }
 
 
-def evaluate_stations(meta: dict) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def evaluate_stations(meta: dict, model) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Out-of-sample prediction per station-day, then per-station and per-month scores."""
+    name = meta["map_model"]
     data = pd.read_parquet(stage2.OUT_PATH)
     data = data[data["has_era5"]].copy()
     data["aod_on_pixel"] = (data["aod_055_source"] == "pixel_1km").astype(np.float32)
 
-    wide = data.pivot(index="date", columns="station_id", values="pm2_5")
-    series = wide.T.round(4).apply(lambda r: hash(tuple(r)), axis=1)  # equal series, equal id
-    train_ids = meta["train_station_ids"]
-    data["series"] = data["station_id"].map(series)
-    held = data[~data["station_id"].isin(train_ids) & ~data["series"].isin(series.loc[train_ids])].copy()
-    one_each = held[held["station_id"].isin(series.loc[held["station_id"].unique()].drop_duplicates().index)]
-    baseline = data.loc[data["station_id"].isin(train_ids), "pm2_5"].mean()
+    cv = pd.read_csv(OUT_DIR / "predictions_spatial_cv.csv", encoding="utf-8-sig", parse_dates=["date"])
+    oof = cv[(cv["model"] == name) & (cv["scheme"] == SCHEME)][["station_id", "date", "predicted"]]
+    never = data.loc[data["station_id"].isin(meta["excluded_station_ids"]), ["station_id", "date"]].copy()
+    never["predicted"] = model.predict(data.loc[never.index, meta["features"]].to_numpy(np.float64))
+    scored = data.merge(pd.concat([oof, never]), on=["station_id", "date"], validate="one_to_one")
 
-    summary = []
-    for name in ["RandomForest", "XGBoost", "TrainMean"]:
-        half = meta["pi90_halfwidth"].get(name)
-        if name == "TrainMean":
-            data["pred_" + name], half = baseline, np.nan
-        else:
-            model = joblib.load(MODEL_DIR / f"{name.lower()}.joblib")
-            data["pred_" + name] = model.predict(data[meta["features"]].to_numpy(np.float64))
-        for label, subset in (("all held-out stations", held), ("one station per distinct series", one_each)):
-            pred = data.loc[subset.index, "pred_" + name]
-            row = {"model": name, "subset": label, "stations": subset["station_id"].nunique(),
-                   **scores(subset["pm2_5"], pred, half if np.isfinite(half) else 0.0)}
-            if name == "TrainMean":
-                row["PI90_coverage"] = np.nan
-            summary.append(row)
-
-    half = meta["pi90_halfwidth"]["RandomForest"]
+    half = meta["pi90_halfwidth"][name]
     per_station = []
-    for sid, g in data.groupby("station_id"):
-        role = "train" if sid in train_ids else ("held-out" if sid in held["station_id"].values else "duplicate of train")
+    for sid, g in scored.groupby("station_id"):
         per_station.append({
             "station_id": sid, "station_name": g["station_name"].iloc[0], "lat": g["lat"].iloc[0],
-            "lon": g["lon"].iloc[0], "role": role, "observed_mean": g["pm2_5"].mean(),
-            "predicted_mean": g["pred_RandomForest"].mean(),
-            **scores(g["pm2_5"], g["pred_RandomForest"], half),
+            "lon": g["lon"].iloc[0],
+            "role": "never trained" if sid in meta["excluded_station_ids"] else "training",
+            "observed_mean": g["pm2_5"].mean(), "predicted_mean": g["predicted"].mean(),
+            **scores(g["pm2_5"], g["predicted"], half),
         })
-    return pd.DataFrame(summary), pd.DataFrame(per_station), data
+
+    by_month = []
+    for scheme, block in cv.groupby("scheme"):
+        base = block[block["model"] == "TrainMean"]
+        base_month = base.groupby(base["date"].dt.to_period("M"))
+        chosen = block[block["model"] == name]
+        for month, g in chosen.groupby(chosen["date"].dt.to_period("M")):
+            b = base_month.get_group(month)
+            row = scores(g["observed"], g["predicted"], 0.0)
+            row["PI90_coverage"] = float(((g["observed"] >= g["lower_90"]) & (g["observed"] <= g["upper_90"])).mean())
+            by_month.append({"scheme": scheme, "month": str(month), "observed_mean": g["observed"].mean(), **row,
+                             "baseline_RMSE": scores(b["observed"], b["predicted"], 0.0)["RMSE"]})
+    return pd.DataFrame(per_station), pd.DataFrame(by_month), data
 
 
 # ---------------------------------------------------------------- plotting
@@ -240,15 +239,15 @@ def mean_map(pm, days, extent, geometry, stations, station_data, title: str, nam
 
     fig, ax = plt.subplots(figsize=(7.5, 9))
     img = draw_map(ax, field, extent, geometry, cmap=SEQ, vmin=lo, vmax=hi)
-    for role, marker, text in (("train", "s", "training station (observed mean)"),
-                               ("held-out", "o", "other station (observed mean)")):
+    for role, marker, text in (("training", "o", "training station (observed mean)"),
+                               ("never trained", "D", "never trained on (observed mean)")):
         sel = stations["role"] == role
         ax.scatter(stations.loc[sel, "lon"], stations.loc[sel, "lat"], c=values[sel], cmap=SEQ, vmin=lo,
-                   vmax=hi, marker=marker, s=60 if role == "train" else 28, edgecolors=INK,
+                   vmax=hi, marker=marker, s=28, edgecolors=INK,
                    linewidths=0.6, label=text, zorder=3)
     ax.legend(loc="lower left", frameon=False, fontsize=8)
     fig.colorbar(img, ax=ax, shrink=0.7, label="PM2.5 (µg/m³)")
-    ax.set_title(f"{title}\nRandom Forest, 1 km grid; points show station values", loc="left")
+    ax.set_title(f"{title}\n{MAP_MODEL}, 1 km grid; points show station values", loc="left")
     map_axes_labels(ax)
     save(fig, name)
 
@@ -280,7 +279,7 @@ def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
         sel = periods == month
         img = draw_map(ax, pm[sel].mean(axis=0), extent, geometry, cmap=SEQ, vmin=0, vmax=top)
         ax.set_title(f"{month.strftime('%B %Y')} ({sel.sum()} days)", loc="left")
-    fig.suptitle("Monthly mean predicted PM2.5 (Random Forest, 1 km grid)", y=0.91)
+    fig.suptitle(f"Monthly mean predicted PM2.5 ({MAP_MODEL}, 1 km grid)", y=0.91)
     fig.colorbar(img, ax=axes, shrink=0.5, label=label, extend="max")
     save(fig, "map_pm25_monthly_all_dates.png", dpi=250)
 
@@ -292,7 +291,7 @@ def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
             if i < len(index):
                 img = draw_map(ax, pm[index[i]], extent, geometry, cmap=SEQ, vmin=0, vmax=top)
                 ax.set_title(days[index[i]].strftime("%d %b"), fontsize=9)
-        fig.suptitle(f"Daily predicted PM2.5, {month.strftime('%B %Y')} (Random Forest, 1 km grid)", y=0.91)
+        fig.suptitle(f"Daily predicted PM2.5, {month.strftime('%B %Y')} ({MAP_MODEL}, 1 km grid)", y=0.91)
         fig.colorbar(img, ax=axes, shrink=0.5, label=label, extend="max")
         save(fig, f"map_pm25_daily_{month.year}_{month.month:02d}.png", dpi=200)
 
@@ -311,12 +310,12 @@ def make_plots(pm, obs_frac, days, extent, geometry, stations, station_data):
     limit = np.ceil(stations["bias"].abs().max())
     img = ax.scatter(stations["lon"], stations["lat"], c=stations["bias"], cmap=DIV,
                      norm=TwoSlopeNorm(0, -limit, limit), s=55, edgecolors=INK_2, linewidths=0.5)
-    train = stations[stations["role"] == "train"]
-    ax.scatter(train["lon"], train["lat"], marker="s", s=130, facecolors="none", edgecolors=INK,
-               label="training station")
+    unseen = stations[stations["role"] == "never trained"]
+    ax.scatter(unseen["lon"], unseen["lat"], marker="s", s=130, facecolors="none", edgecolors=INK,
+               label="never trained on")
     ax.legend(loc="lower left", frameon=False)
     fig.colorbar(img, ax=ax, shrink=0.7, label="Mean predicted minus observed (µg/m³)")
-    ax.set_title(f"Random Forest bias by station, {span(days)}\nRed: predicts too high. Blue: too low.", loc="left")
+    ax.set_title(f"Out-of-sample bias by station, {span(days)}\nRed: predicts too high. Blue: too low.", loc="left")
     map_axes_labels(ax)
     save(fig, "map_station_bias.png")
 
@@ -336,6 +335,8 @@ def monthly_scores(data: pd.DataFrame, meta: dict, per_station: pd.DataFrame) ->
 
 
 def explain(model, x: np.ndarray, features: list[str]) -> None:
+    if len(x) > SHAP_ROWS:
+        x = x[np.random.default_rng(42).choice(len(x), SHAP_ROWS, replace=False)]
     values = shap.TreeExplainer(model).shap_values(x)
     table = pd.DataFrame({"feature": features, "mean_abs_shap": np.abs(values).mean(axis=0),
                           "impurity_importance": model.feature_importances_})
@@ -347,7 +348,7 @@ def explain(model, x: np.ndarray, features: list[str]) -> None:
     ax.barh(ordered["feature"], ordered["mean_abs_shap"], color=BLUE, height=0.65)
     ax.spines[["top", "right"]].set_visible(False)
     ax.set_xlabel("Mean |SHAP value| (µg/m³)")
-    ax.set_title(f"Random Forest feature importance ({len(x)} training rows)", loc="left")
+    ax.set_title(f"{MAP_MODEL} feature importance ({len(x):,} sampled training rows)", loc="left")
     save(fig, "feature_importance.png")
 
     shap.summary_plot(values, x, feature_names=features, show=False, rng=np.random.default_rng(42))
@@ -359,15 +360,14 @@ def main() -> None:
     OUT_DIR.mkdir(exist_ok=True)
     meta = json.loads((MODEL_DIR / "metadata.json").read_text())
     features = meta["features"]
-    model = joblib.load(MODEL_DIR / "randomforest.joblib")
+    global MAP_MODEL
+    MAP_MODEL = meta["map_model"]
+    model = joblib.load(MODEL_DIR / f"{MAP_MODEL.lower()}.joblib")
 
     print("Scoring stations...", flush=True)
-    summary, per_station, station_data = evaluate_stations(meta)
-    summary.to_csv(OUT_DIR / "metrics_spatial_all_stations.csv", index=False, float_format="%.4f")
+    per_station, by_month, station_data = evaluate_stations(meta, model)
     per_station.to_csv(OUT_DIR / "metrics_spatial_by_station.csv", index=False, float_format="%.4f",
                        encoding="utf-8-sig")
-
-    by_month = monthly_scores(station_data, meta, per_station)
     by_month.to_csv(OUT_DIR / "metrics_spatial_by_month.csv", index=False, float_format="%.4f")
 
     print("Gridding MODIS AOD...", flush=True)
@@ -420,6 +420,7 @@ def main() -> None:
         columns["aod_on_pixel"] = observed[d][inside].astype(np.float32)
         columns["doy_sin"] = np.full(len(ys), np.sin(angle), np.float32)
         columns["doy_cos"] = np.full(len(ys), np.cos(angle), np.float32)
+        columns["lat"], columns["lon"] = glat[inside], glon[inside]
         x = np.column_stack([columns[f] for f in features]).astype(np.float64)
         if not np.isfinite(x).all():
             raise ValueError(f"Missing grid features on {day.date()}")
@@ -435,7 +436,7 @@ def main() -> None:
         {"pm25": (("date", "lat", "lon"), pm, {"units": "ug m-3"}),
          "aod_observed": (("date", "lat", "lon"), observed.astype(np.int8))},
         coords={"date": days, "lat": lat, "lon": lon},
-        attrs={"model": "RandomForest", "pi90_halfwidth_ug_m3": meta["pi90_halfwidth"]["RandomForest"]},
+        attrs={"model": MAP_MODEL, "pi90_halfwidth_ug_m3": meta["pi90_halfwidth"][MAP_MODEL]},
     ).to_netcdf(GRID_PATH, encoding={v: {"zlib": True, "complevel": 4} for v in ("pm25", "aod_observed")})
 
     print("Plotting...", flush=True)
@@ -444,10 +445,11 @@ def main() -> None:
     outside.rename("share_of_cell_days_outside_training_range").sort_values(ascending=False).to_csv(
         OUT_DIR / "grid_extrapolation.csv", index_label="feature", float_format="%.4f")
 
-    print("\nStation metrics\n" + summary.round(3).to_string(index=False))
+    print(f"\nMap model: {MAP_MODEL}")
+    print(per_station[["observed_mean", "predicted_mean", "bias", "RMSE"]].describe().round(2).to_string())
     print(f"\nGrid PM2.5: min {np.nanmin(pm):.1f}, mean {np.nanmean(pm):.1f}, max {np.nanmax(pm):.1f}")
     print(f"AOD observed share of land cell-days: {np.nanmean(obs_frac):.1%}")
-    print("\nHeld-out stations by month\n" + by_month.round(2).to_string(index=False))
+    print("\nUnseen stations by month\n" + by_month.round(2).to_string(index=False))
     print("\nOutside training range\n" + outside.sort_values(ascending=False).round(2).head(6).to_string())
 
 
